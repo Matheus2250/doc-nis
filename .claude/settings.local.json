@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:github.com)",
+      "mcp__aws-athena__manage_aws_athena_query_executions",
+      "mcp__aws-athena__manage_aws_athena_data_catalogs",
+      "Bash(/c/Python314/python *)"
+    ]
+  }
+}
