@@ -65,6 +65,7 @@ Documentação de consultas analíticas de uso recorrente no Athena.
 | `calabreso.md` | `sql\calabreso.sql` | Reconciliação de remessas com recurso consolidado (prioridade SISGEAP) |
 | `carteira_sirio.md` | `sql\carteira_sirio.sql` | Série mensal de CPFs cadastrados na APS Sírio (DF/SP) |
 | `cids_oncologia.md` | `sql\cids_oncologia.sql` | Beneficiários com CID oncológico (C00–C97/D45–D69) agregados por beneficiário |
+| `detalhamento_assistencial_conveniada.md` | `sql\detalhamento_assistencial_conveniada.sql` | Relatório de detalhamento assistencial (frequências e % de despesa) de uma conveniada, por período |
 | `faturamento_com_aps.md` | `sql\faturamento_com_aps.sql` | Faturamento linha a linha de idosos (≥ 60) com identificação de APS Sírio/Iron |
 | `faturamento_consolidado_base.md` | `sql\faturamento_consolidado_base.sql` | Base item a item do faturamento SISGEAP (7 origens) enriquecida |
 | `faturamento_opme.md` | `sql\faturamento_opme.sql` | Cruzamento de autorizações de OPME (TMS) com remessa e prestador |
