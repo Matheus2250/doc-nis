@@ -440,6 +440,140 @@ cultura invariante):
 - Entrega final salva em
   `extracts\Analise_Remessa_4040775_Santa_Casa_Misericordia_Bahia_2026-08-10_v2.xlsx`.
 
+## 9.1 Variante: grupo de prestadores com Lote/Protocolo já conhecidos (2026-08-11)
+
+> Nova forma de entrada observada em produção: em vez da planilha de item do
+> prestador (§2.2, protocolo+remessa+valor por item), o usuário forneceu
+> **uma única planilha já organizada por `NROCONTRATADO`/`LOTE`/`NROPROTOCOLO`**,
+> cobrindo **múltiplos contratados de uma vez** (um "grupo" — no caso, a rede
+> hospitalar Athena Healthcare, 10 unidades/CNPJs). As colunas de valor
+> informado/calculado/glosado *pelo prestador* vinham vazias — só os
+> identificadores (Lote/Protocolo) e o nome do grupo eram confiáveis.
+> Instrução do usuário: **"usar lote e nroprotocolo para atualizar os dados
+> da GEAP rodando a query"** — ou seja, tratar essa planilha como a lista de
+> chaves de busca e rodar a query base normalmente para trazer os dados
+> atualizados da GEAP.
+
+Ajustes necessários em relação ao processo de 1 contratado (§4-§6):
+
+1. **Query base parametrizada com todos os `Nrocontratado` do grupo de uma
+   vez** (`c.cod_prestador IN (...)` e `F.Nrocontratado IN (...)` com a lista
+   completa), e o `WHERE` final filtrado pela lista combinada de
+   Lote+Protocolo de todas as linhas de todos os contratados (mesma técnica
+   simétrica do §8.1 item 1).
+2. **A busca em cascata (§6) precisa ser isolada por `Nrocontratado`.** Com
+   vários contratados na mesma base, um valor de Lote/Protocolo pode
+   coincidir numericamente entre contratados diferentes (mais provável ainda
+   do que a colisão dentro de 1 contratado, §8.2 item 3) — os índices de
+   busca devem ser chaveados por `(Nrocontratado, valor)`, não só por
+   `valor`, para não misturar guias de prestadores diferentes.
+3. **Fallback de contratado divergente.** Mesmo isolando por contratado, é
+   possível que a planilha de origem tenha o `Nrocontratado` **errado** para
+   uma linha específica (erro de digitação/extração antes de chegar até
+   aqui) — caso real: 2 linhas onde os códigos de contratado apareciam
+   **trocados** entre si (Lote/Protocolo de um contratado gravado com o
+   `Nrocontratado` do outro). Se a busca isolada por contratado não encontra
+   nada, fazer uma segunda tentativa **sem** a restrição de contratado; se
+   achar, **não corrigir silenciosamente** — manter a linha mas sinalizar em
+   `OBSERVAÇÃO` (`"CONTRATADO DIVERGENTE: valor X encontrado na base sob
+   Nrocontratado=Y, planilha original informava Z - verificar"`) para
+   conferência humana.
+4. **Sem planilha de item do prestador, não há campo `VLRINFORMADO PELO
+   PRESTADOR` para comparar** — a saída nesse caso é essencialmente a Base
+   Geral já organizada/atualizada por Lote/Protocolo, com `OBSERVAÇÃO`
+   registrando que o valor do prestador não estava disponível na entrada.
+   Isso não é uma falha da regra, é a natureza da entrada recebida.
+
+**Resultado da execução real**: 78 linhas (Lote+Protocolo), 10 contratados,
+76 localizados diretamente por contratado + 2 via fallback de contratado
+divergente (sinalizados) = **78/78**. Totais após atualização com dados
+frescos do Athena: R$ 904.005,41 informado, R$ 204.238,90 glosado (pequena
+diferença em relação ao valor da planilha original do usuário —
+R$ 903.933,10 — esperada, já que a base SIGEAP/TMS é viva e pode ter
+avançado entre a extração original e esta execução). Entrega salva em
+`extracts\Analise_Remessa_GrupoAthena_2026-08-11_v2.xlsx` (2 abas: `BASE
+GEAP (Athena)` com as 676 linhas cruas da query, `ANALISE - Grupo Athena`
+com as 78 linhas organizadas por contratado).
+
+## 9.2 Variante: planilha de item em massa, só com Guia GEAP (2026-08-13)
+
+> Terceiro caso de produção: "Grupo Orizonti" (2 contratados — Oncomed BH
+> `11101873` e Hospital Orizonti `11137878`). Arquivo de entrada de
+> 158.367 "linhas" no Excel, mas **só 3.330 linhas continham dado real** —
+> o resto era só a planilha esticada além dos dados (mesmo fenômeno de
+> `UsedRange` inflado já visto em templates, §9 nota técnica). A planilha
+> não trazia `Número do Protocolo` preenchido em nenhuma linha — só
+> `Número da Guia GEAP` — e trazia uma coluna própria de observação
+> (`motivo da perda do prazo`, ex.: "RECURSO DE GLOSA - EMISSÃO EM 2020").
+
+Achados/ajustes novos desta execução:
+
+1. **Sempre confirmar o tamanho real dos dados antes de processar em
+   massa.** `UsedRange.Rows.Count` do Excel não é confiável como indicador
+   de volume real — checar onde a primeira coluna-chave (aqui,
+   `Nrocontratado`) para de vir preenchida antes de gerar listas/queries a
+   partir do arquivo inteiro.
+2. **Limpar valores de identificação claramente inválidos antes de montar
+   a lista de busca** — nesta planilha, 91 linhas (2,7%) tinham
+   `Número da Guia GEAP` vazio, só espaços em branco, ou literalmente `"0"`
+   (e 1 linha tinha o próprio número do contratado digitado por engano no
+   campo guia). Excluir esses valores da lista de busca (eles nunca vão
+   achar nada de qualquer forma) evita inflar a query à toa e deixa claro,
+   ao reportar, que a causa é "guia não informada corretamente" e não
+   "não processada pela GEAP".
+3. **Bug crítico de exportação: `Export-Csv` do PowerShell usa as
+   propriedades do PRIMEIRO objeto da lista para definir o cabeçalho de
+   TODAS as linhas.** Como o processo grava colunas extras (`nroprotocolo`,
+   `VlrInformado`, `Situacao_Sisgeap` etc.) só quando a linha é encontrada
+   (`if ($matched) { ... }`), e a primeira linha da lista de resultados
+   pode perfeitamente ser uma linha "não localizada" (com menos colunas),
+   o `Export-Csv` **descarta silenciosamente essas colunas extras do
+   arquivo inteiro** — não só da linha não encontrada, de TODAS, mesmo as
+   encontradas. Isso não apareceu nos casos anteriores (Santa Casa, Grupo
+   Athena) porque lá 100% das linhas foram localizadas — só ficou visível
+   agora que houve um mix de encontrado/não encontrado. **Correção
+   definitiva**: inicializar **todas** as colunas do objeto de saída
+   (mesmo as só preenchidas quando `$matched`) com string vazia **antes**
+   do bloco condicional, garantindo que o primeiro objeto da lista sempre
+   tenha o conjunto completo de colunas. Esse bug pode se repetir em
+   qualquer variação futura do script — revisar o cabeçalho do CSV gerado
+   sempre que houver linhas não encontradas misturadas com encontradas.
+4. **`nrogspcontratado` não é garantidamente único por contratado —
+   pode colidir entre guias genuinamente diferentes.** 53 de 3.163 linhas
+   (1,7%) tiveram o valor buscado batendo em `nrogspcontratado` de duas
+   linhas da Base Geral com `nroprotocolo` completamente diferentes (ex.:
+   valor `5301986` bateu tanto no protocolo `15237830` quanto no
+   `15444849`) — o prestador aparentemente reaproveita/recicla numeração
+   interna de guia ao longo do tempo. Confirma a necessidade do flag de
+   colisão numérica (§8.2 item 3) — essas 53 linhas foram mantidas com
+   `OBSERVAÇÃO` sinalizando a ambiguidade, não mescladas.
+5. **Taxa de localização variou fortemente por ano de emissão** — outro
+   sinal de que "não localizado" é resultado válido da análise, não falha:
+   guias de 2020-2023 tiveram taxa de match muito baixa (ex.: 2021: 0/181;
+   2022: 3/151), enquanto 2024-2026 tiveram taxa alta (2026: 172/179 = 96%).
+   Interpretação mais provável: guias muito antigas não estão mais na base
+   viva SIGEAP/TMS (arquivadas/expurgadas) ou nunca chegaram a ser
+   processadas pela GEAP — vale reportar essa quebra por ano ao prestador
+   em vez de só o total agregado.
+6. **Cuidado com o significado de `VLRINFORMADO PELO PRESTADOR` quando a
+   planilha de origem é uma reclamação de glosa, não uma remessa
+   completa.** Nesta entrada, o valor por linha representa o valor
+   **contestado/glosado** daquela guia especificamente (ex.: "RECURSO DE
+   GLOSA"), não necessariamente o valor total informado da guia — por
+   isso a soma do lado prestador (R$ 8,57 milhões) é bem menor que a soma
+   `VlrInformado` do lado GEAP para as guias localizadas (R$ 13,98
+   milhões, que reflete o valor total da guia, não só a parte contestada).
+   Não tratar essa diferença como divergência/erro sem confirmar com o
+   prestador qual é o significado exato da coluna de valor na planilha
+   recebida.
+
+**Resultado**: 3.163 guias distintas buscadas (de 3.330 linhas de item,
+já agregadas por guia), **1.899 localizadas (60%)** — concentradas em
+2024-2026, coerente com o achado 5 acima. Entrega salva em
+`extracts\Analise_Remessa_GrupoOrizonti_2026-08-13.xlsx` (2 abas: `BASE
+GEAP (Athena)` com 1.959 linhas, `ANALISE - Grupo Orizonti` com 3.163
+linhas).
+
 ## 10. Referências relacionadas
 
 - `documentação\regras\sql\analise_remessa_query_base.sql` — query base oficial (validada)
