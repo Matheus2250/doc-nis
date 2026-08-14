@@ -1,10 +1,20 @@
 # Query: SLA de Ordens de Serviço (casos/OS com cálculo de prazo em dias úteis)
 
-> Arquivo: `queries\Query's\AWS - SLA OS.txt`
+> Arquivo: `sql\aws_sla_os.sql`
 > Uso: monitorar o SLA das OS (casos/itens de análise) — calcula a data-limite em
 > **dias úteis** (desconsiderando fins de semana e feriados) a partir da data-base do
 > prazo, e compara com a data de fechamento para dizer se a OS está dentro/fora do
 > prazo, com indicadores de atraso e parecer.
+>
+> **Atualizado em 2026-08-14**: o usuário forneceu a query real (o `.sql` anterior
+> era uma reconstrução a partir desta própria documentação, sem acesso ao SQL
+> original). Diferenças em relação à versão reconstruída: sem filtro hardcoded de
+> `DtaCaso >= 2023-01-01`; adiciona `Ultima_Lotacao` (última lotação do histórico do
+> caso, via `geap_ca11_caso_historico`); e as colunas derivadas finais
+> (`StatusOSGeral`, `StatusOS2`, `Parecer`, `Procedimento`, `Matricula`) — antes
+> marcadas como pendentes — estão confirmadas. Ver variante
+> `aws_sla_os_prazos_por_motivo.md` para uma versão que também expõe os prazos
+> brutos por `NmeTpoCaso`/`NmeMtvAtendimento`/`NmeMtvAtendimentoItem`.
 
 ---
 
@@ -31,9 +41,10 @@ geap_ta16_dia_nao_util ─► FERIADOS (dias não úteis materializados)
 
 geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_caso
    + LEFT d020/d030 (inscrição/cliente), d037 (vínculo), ss13 (UA),
-     ca91 (tipo caso), ca97 (motivo), ca96 (motivo item), ss17 (lotação),
-     gs11 (canal — MORT0), nip007 (flag StaNIP)
-   └─ filtro: DtaCaso >= 2023-01-01 (hardcoded)
+     ca91 (tipo caso), ca97 (motivo), ca96 (motivo item), ss17 (lotação destino),
+     gs11 (canal — join morto), nip007 (flag StaNIP),
+     ca11 (histórico do caso, última linha por NroCaso) → ss17a (Ultima_Lotacao)
+   └─ sem filtro de data nesta versão (aplicar WHERE externo)
         ▼
       QUERY ──► AJUSTE_BASE (IsBaseBusiness: data-base já é dia útil?)
         │                  │
@@ -76,6 +87,7 @@ geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_
 | `geap_ss17_lotacao` | bronze | Lotação destino → `AbrLotacao` (tramitação) | — |
 | `geap_gs11_tabela_generica` | bronze | Canal de atendimento (**join morto** — nenhuma coluna usada) | — |
 | `geap_nip007_ans_detalhamento_nip` | bronze | Subquery DISTINCT (inscrição+cliente) apenas p/ flag `StaNIP` | — |
+| `geap_ca11_caso_historico` | bronze | Histórico do caso; última linha por `NroCaso` (`row_number` por `DtaAtualizacao DESC`) usada só para achar a última lotação (`Ultima_Lotacao`) | — |
 | `geap_ta16_dia_nao_util` | bronze | Feriados/dias não úteis (fonte do calendário) | — |
 
 ---
@@ -102,10 +114,11 @@ geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_
 - `SELECT DISTINCT CAST(DtaNaoUtil AS date)` de `geap_ta16_dia_nao_util` — materializa os feriados uma única vez e reusa em todas as CTEs seguintes.
 
 ### `QUERY` — base com joins e parâmetros de prazo
-- Filtro de partição antecipado: `CAST(CA01.DtaCaso AS date) >= DATE '2023-01-01'` (**hardcoded**).
+- **Sem filtro de data nesta versão** — aplicar `WHERE` externo conforme a demanda (a versão anterior reconstruída tinha `DtaCaso >= 2023-01-01` hardcoded; não está mais aqui).
 - Prazos resolvidos por prioridade: se `NroMtvAtendimentoItem = 0`, usa os prazos do motivo (`ca97`); senão, os do motivo-item (`ca96`).
 - `DataBasePrazo`: `DtaPrazoReanalise` se `NroTpoCaso = 157`; senão `DtaCaso`.
 - `StaNIP`: 1 se existe registro em `nip007` para o cliente (questionamento NIP em aberto).
+- `Ultima_Lotacao`: lotação (`AbrLotacao`) da última linha de `geap_ca11_caso_historico` por `NroCaso` (a mais recente por `DtaAtualizacao`) — pode divergir de `Tramitacao` (lotação de destino do caso em `ca01`) quando o histórico já avançou.
 - **Join morto**: `gs11` (canal de atendimento) — join presente, nenhuma coluna selecionada.
 
 ### `AJUSTE_BASE` — a data-base já é dia útil?
@@ -151,7 +164,7 @@ geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_
 
 | Filtro | Onde | Observação |
 |---|---|---|
-| `CAST(CA01.DtaCaso AS date) >= DATE '2023-01-01'` | CTE `QUERY` | **hardcoded** — define o recorte temporal; alterar conforme a janela desejada |
+| — | CTE `QUERY` | **sem filtro de data** nesta versão — aplicar `WHERE` externo para restringir o recorte temporal |
 | Tipos de caso `148,159,20,11,155,157,10` e `16,17,27,161` | CTE `REGRAS` | hardcoded — regras de prazo por tipo de caso |
 | `NroTpoCaso = 157` (reanálise) | `QUERY`, `FINAL` | hardcoded — caso de reanálise usa `DtaPrazoReanalise` |
 | `NroTpoPrazo = 1` (prazo em dias corridos) | várias CTEs | hardcoded — distingue prazo corrido × útil |
@@ -177,7 +190,9 @@ geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_
 |---|---|
 | `NroCaso`, `NroItem` | Caso e item da OS |
 | `DtaCaso`, `DtaPrazoReanalise`, `DtaAtualizacao`, `DtaFechamento` | Datas do caso |
-| `StaFechado`, `Situacao` (`NmeSitCaso`), `Tramitacao` (lotação) | Estado da OS |
+| `StaFechado`, `Situacao` (`NmeSitCaso`), `Tramitacao` (lotação destino) | Estado da OS |
+| `NmeTpoCaso`, `NmeMtvAtendimento`, `NmeMtvAtendimentoItem` | Tipo de caso, motivo de atendimento e motivo-item (nomes) |
+| `Ultima_Lotacao` | Última lotação do histórico do caso (`ca11`), pode divergir de `Tramitacao` |
 | `NroInscricao`, `SeqCliente`, `Matricula` (concat), `Vinculo` | Beneficiário |
 | `DataLimite`, `DiasLimite` | Prazo limite (formato dd/mm/aaaa) e dias totais |
 | `StatusOSGeral`, `StatusOS2`, `SlaOS` | Situação de SLA |
@@ -185,23 +200,30 @@ geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_
 | `Parecer`, `Procedimento` | Resultado e tipo da OS |
 | `StaNIP` | `Sim`/`Não` — há detalhamento NIP vinculado ao cliente |
 
+> Esta versão **não expõe** os valores brutos de prazo (`NroPrazo`/`NroPrazoSecundario`
+> por nível `ca97`/`ca96`, `StaPrazoEmHoras`, `NroTpoPrazo`) no `SELECT` final — eles
+> só são usados internamente no cálculo de `Atraso`/`DataLimite`. Para vê-los abertos
+> por `NmeTpoCaso`/`NmeMtvAtendimento`/`NmeMtvAtendimentoItem`, ver
+> `aws_sla_os_prazos_por_motivo.md`.
+
 ---
 
 ## 9. Cuidados e limitações
 
 1. **`SlaOS` é em dias corridos** e `Atraso` em dias úteis — não comparar diretamente; o `StatusOS2` usa `SlaOS × DiasLimite` (ambos corridos), enquanto o texto de `StatusOSGeral` usa o `Atraso` ajustado.
-2. **Custo**: o filtro `DtaCaso >= 2023-01-01` é o único freio; os `UNNEST` geram N linhas por caso/item (janela `offset*2+30` dias) — não remover o filtro.
+2. **Custo**: **sem filtro de data nesta versão** — os `UNNEST` geram N linhas por caso/item (janela `offset*2+30` dias) sobre a base inteira; recomendável adicionar `WHERE CAST(DtaCaso AS date) >= ...` externamente para reduzir custo, salvo quando a demanda exigir o histórico completo.
 3. **Janela de 14 dias** do `NEXT_BUSINESS` cobre feriados+final de semana, mas uma base muito antiga com sequência longa de feriados poderia ficar sem `NextBusinessDate` (casos raros).
 4. **`GS11` é join morto** (canal de atendimento) — não afeta o resultado.
 5. **`AtrasoBase = 999`** é usado como sentinela de "sem prazo" — em `StatusOSGeral` vira `''` (vazio), mas não é feita distinção explícita no `StatusOS2`.
 6. **Feriados**: a tabela `geap_ta16_dia_nao_util` precisa estar atualizada — feriados novos não cadastrados subestimam o prazo útil.
-7. **Sem filtro de contratado/UA na query** — a base retorna todas as OS desde 2023; filtrar externamente por `NroContratado`/`UF` conforme a demanda.
+7. **Sem filtro de contratado/UA/data na query** — filtrar externamente por `NroContratado`/`UF`/`DtaCaso` conforme a demanda.
+8. **Não validada via EXPLAIN/execução real nesta atualização (2026-08-14)** — a execução de query no Athena estava bloqueada por permissão (`AccessDeniedException` em `athena:StartQueryExecution`) na sessão em que a query foi conferida; só os schemas de `ca97`/`ca96` foram checados via Glue Data Catalog.
 
 ---
 
 ## 10. Como usar numa demanda
 
-1. Ajuste o recorte temporal em `QUERY` (`>= DATE 'AAAA-MM-DD'`) para o período da demanda.
+1. Aplique filtro de data (`CAST(DtaCaso AS date) >= ...`) na CTE `QUERY` ou externamente, conforme o recorte temporal da demanda (não há filtro por padrão nesta versão).
 2. Aplique filtro externo por `NroContratado`, `UF` ou `Situacao`, se a demanda for de uma OS/unidade específica.
 3. Leia o resultado:
    - `StatusOS2 = '3-Fora do prazo'` → OS vencidas; cruze com `Parecer`/`Procedimento` para priorizar.
@@ -215,3 +237,4 @@ geap_ca01_caso ──INNER── ca03_caso_item ──INNER── ca93_situacao_
 
 - `relações\cadastro.md` — contexto das tabelas `geap_d020/d030/d037` (beneficiário/vínculo)
 - `prata\ts_v1_autorizacao_base_sla.md` — outra visão de SLA do acervo (autorização), mesma família de negócio
+- `aws_sla_os_prazos_por_motivo.md` — mesma query com os prazos brutos (`ca97`/`ca96`) abertos por `NmeTpoCaso`/`NmeMtvAtendimento`/`NmeMtvAtendimentoItem`

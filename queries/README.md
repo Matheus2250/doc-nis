@@ -50,6 +50,7 @@ Documentação de consultas analíticas de uso recorrente no Athena.
 | `aws_pgc_id.md` | `sql\aws_pgc_id.sql` | Identificação de clientes PGC/Domiciliar desde 2025, com flag de oncologia |
 | `aws_sla_nip.md` | `sql\aws_sla_nip.sql` | SLA dos questionamentos NIP por etapa em dias úteis (semáforo por horas restantes) |
 | `aws_sla_os.md` | `sql\aws_sla_os.sql` | SLA de OS em dias úteis (com feriados) e status dentro/fora do prazo |
+| `aws_sla_os_prazos_por_motivo.md` | `sql\aws_sla_os_prazos_por_motivo.sql` | Variante do SLA de OS com os prazos brutos abertos por NmeTpoCaso/NmeMtvAtendimento/NmeMtvAtendimentoItem |
 | `aws_tipo_exames.md` | `sql\aws_tipo_exames.sql` | Fragmento CASE que classifica exames (NroGrpSIP=20) |
 | `aws_tipos_de_evento_iron.md` | `sql\aws_tipos_de_evento_iron.sql` | Eventos do captado IRON com métricas antes/pós captação e status do vínculo |
 | `aws_tipos_de_evento_sirio.md` | `sql\aws_tipos_de_evento_sirio.sql` | Eventos dos captados Sírio antes vs depois da inscrição na APS (janela espelhada) |

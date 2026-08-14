@@ -3,284 +3,380 @@
 -- Calcula a data-limite em dias úteis (sem fins de semana e feriados) a partir da
 -- data-base do prazo e compara com a data de fechamento para classificar a OS.
 -- Documentação: ..\aws_sla_os.md
--- Arquivo original: queries\Query's\AWS - SLA OS.txt
 --
--- RECONSTRUÍDO a partir da documentação .md — SQL original indisponível.
--- Validado via EXPLAIN (correções aplicadas) em 2026-08-08.
+-- Query REAL fornecida pelo usuário em 2026-08-14 (substitui a versão anterior,
+-- que era uma reconstrução a partir da documentação, sem acesso ao SQL original).
+-- Schemas de bronze.geap_ca97_motivo_atendimento e bronze.geap_ca96_motivo_atendimento_item
+-- conferidos via Glue Data Catalog (AWS MCP) em 2026-08-14.
 --
 -- PARÂMETROS:
---   * DtaCaso >= DATE '2023-01-01' (hardcoded no CTE QUERY)
+--   * Sem filtro de data/contratado/UA nesta versão — aplicar WHERE externo
+--     (a versão anterior tinha DtaCaso >= 2023-01-01 hardcoded; não está mais aqui)
 --   * Tipos de caso 148,159,20,11,155,157,10 e 16,17,27,161 (hardcoded no CTE REGRAS)
 --   * NroTpoCaso = 157 (reanálise) e NroTpoPrazo = 1 (prazo corrido) — hardcoded
---   * Sem filtro de NroContratado/NroUA — aplicar WHERE externo
 -- =============================================================================
 
-WITH FERIADOS AS (
-    -- Dias não úteis materializados (fonte do calendário)
-    SELECT DISTINCT CAST(dtanaoutil AS date) AS DtaNaoUtil
-    FROM "bronze"."geap_ta16_dia_nao_util"
+WITH
+
+-- =========================
+-- 0) Materializa feriados UMA única vez
+-- =========================
+FERIADOS AS (
+    SELECT DISTINCT CAST(DtaNaoUtil AS date) AS DiaFeriado
+    FROM bronze.geap_ta16_dia_nao_util
 ),
 
+-- =========================
+-- 1) Base com joins e parâmetros de prazo
+-- =========================
 QUERY AS (
-    -- Base com joins e parâmetros de prazo
     SELECT
-        CA01.NroCaso,
-        CA03.NroItem,
-        CA01.DtaCaso,
-        CA03.DtaPrazoReanalise,  -- ? coluna de reanálise do item (nomes não documentados no .md)
-        CA01.DtaAtualizacao,     -- ? coluna de atualização (nome presumido)
-        CA01.DtaFechamento,
-        CA93.StaFechado,          -- geap_ca01 não possui StaFechado — coluna está em geap_ca93_situacao_caso
-        CA93.NmeSitCaso AS Situacao,
-        CA01.NroInscricao,
-        CA01.SeqCliente,         -- ? seq do beneficiário (nomes não documentados no .md)
-        D037.DesVinculo AS Vinculo,
-        SS17.AbrLotacao AS Tramitacao,
-        SS13.AbrUa AS UF,
-        CA01.NroContratado,      -- ? coluna de contratado (nome presumido)
-        CA91.NroTpoCaso,
-        CA03.NroMtvAtendimentoItem,
-        CA03.StaItem,             -- usado no FINAL (M.StaItem = 0)
-        CASE
-            WHEN CA03.NroMtvAtendimentoItem = 0 THEN CA97.NroPrazo
-            ELSE CA96.NroPrazo
-        END AS NroPrazo,
-        CASE
-            WHEN CA03.NroMtvAtendimentoItem = 0 THEN CA97.NroPrazoSecundario
-            ELSE CA96.NroPrazoSecundario
-        END AS NroPrazoSecundario,
-        CASE
-            WHEN CA03.NroMtvAtendimentoItem = 0 THEN NULL   -- geap_ca97 não possui NroTpoPrazo
-            ELSE CA96.NroTpoPrazo
-        END AS NroTpoPrazo,
-        CASE
-            WHEN CA03.NroMtvAtendimentoItem = 0 THEN NULL   -- geap_ca97 não possui StaPrazoEmHoras
-            ELSE CA96.StaPrazoEmHoras
-        END AS StaPrazoEmHoras,
-        CASE
-            WHEN CA91.NroTpoCaso = 157 THEN CA03.DtaPrazoReanalise
+          CA01.NroCaso
+        , CA03.NroItem
+        , CA01.DtaCaso
+        , CA03.DtaPrazoReanalise
+        , CA01.DtaAtualizacao
+        , CA01.DtaFechamento
+        , CA93.StaFechado
+        , CA03.NroTpoCaso
+        , CA91.NmeTpoCaso
+        ,CA97.NroMtvAtendimento
+        , CA97.NmeMtvAtendimento
+        , CA03.NroMtvAtendimentoItem
+        , CA96.NmeMtvAtendimentoItem
+        , ss17.AbrLotacao                                    AS Tramitacao
+        , CA93.NmeSitCaso                                    AS Situacao
+        , CA01.NroUA
+        , CA01.NroContratado
+        , SS13.AbrUa                                         AS UF
+        , D030.NroInscricao
+        , D030.SeqCliente
+        , D037.DesVinculo                                    AS Vinculo
+        , CA03.StaItem
+        , CA03.NroParecer
+        , CA03.NroTpoProcedimento
+        , CA03.NroMtvAtendimento
+        , CA03.NroMtvAtendimentoItem
+        , CA03.NroCanalAtendimento
+
+        -- Prazos
+        , CASE
+            WHEN COALESCE(CA03.NroMtvAtendimentoItem, 0) = 0
+            THEN COALESCE(CA97.NroPrazo, 0)
+            ELSE COALESCE(CA96.NroPrazo, 0)
+          END AS NroPrazo
+        , CASE
+            WHEN COALESCE(CA03.NroMtvAtendimentoItem, 0) = 0
+            THEN COALESCE(CA97.NroPrazoSecundario, 0)
+            ELSE COALESCE(CA96.NroPrazoSecundario, 0)
+            END AS NroPrazoSecundario
+        , CA97.NroTpoCaso                                    AS NroTpoCaso97
+        , CASE
+               WHEN COALESCE(CA03.NroMtvAtendimentoItem, 0) = 0
+               THEN NULL
+               ELSE CA96.StaPrazoEmHoras
+               END       AS StaPrazoEmHoras
+        , CASE
+                WHEN COALESCE(CA03.NroMtvAtendimentoItem, 0) = 0
+                THEN NULL ELSE CA96.NroTpoPrazo
+                END       AS NroTpoPrazo
+
+        , CASE
+            WHEN CA01.NroTpoCaso = 157
+            THEN CA03.DtaPrazoReanalise
             ELSE CA01.DtaCaso
-        END AS DataBasePrazo,
-        CASE
-            WHEN NIP007.NroInscricao IS NOT NULL THEN 1
-            ELSE 0
-        END AS StaNIP
-    FROM "bronze"."geap_ca01_caso" CA01
-    INNER JOIN "bronze"."geap_ca03_caso_item" CA03
-        ON CA01.NroCaso = CA03.NroCaso
-    INNER JOIN "bronze"."geap_ca93_situacao_caso" CA93
-        ON CA01.NroSitCaso = CA93.NroSitCaso
-    LEFT JOIN "bronze"."geap_ca91_tipo_caso" CA91
-        ON CA03.NroTpoCaso = CA91.NroTpoCaso
-    LEFT JOIN "bronze"."geap_ca97_motivo_atendimento" CA97
-        ON CA91.NroTpoCaso = CA97.NroTpoCaso        -- ? chave exata não documentada no .md
-       AND CA03.NroMtvAtendimento = CA97.NroMtvAtendimento
-    LEFT JOIN "bronze"."geap_ca96_motivo_atendimento_item" CA96
-        ON CA97.NroMtvAtendimento = CA96.NroMtvAtendimento  -- ? chave exata não documentada no .md
-       AND CA03.NroMtvAtendimentoItem = CA96.NroMtvAtendimentoItem
-    LEFT JOIN "bronze"."geap_d030_cliente" D030
-        ON CA01.NroInscricao = D030.NroInscricao
-       AND CA01.SeqCliente = D030.SeqCliente
-    LEFT JOIN "bronze"."geap_d020_inscricao" D020
-        ON CA01.NroInscricao = D020.NroInscricao      -- ? chave exata não documentada no .md
-    LEFT JOIN "bronze"."geap_d037_vinculo" D037
-        ON D037.NroVinculo = CASE
-            WHEN D020.NroInsCoresponsavel IS NULL THEN D030.NroVinculo
-            ELSE D020.NroVncCoresponsavel
-        END
-    LEFT JOIN "bronze"."geap_ss13_unidade_administrativa" SS13
-        ON CA01.NroUa = SS13.NroUa                   -- ? chave exata não documentada no .md
-    LEFT JOIN "bronze"."geap_ss17_lotacao" SS17
-        ON CA01.NroLotacaoDestino = SS17.NroLotacao
-    -- LEFT JOIN "bronze"."geap_gs11_tabela_generica" GS11 ON 1 = 1  -- join morto (canal) — removido; chave não documentada
-    LEFT JOIN (
-        SELECT DISTINCT NroInscricao, SeqCliente
-        FROM "bronze"."geap_nip007_ans_detalhamento_nip"
-    ) NIP007
-        ON NIP007.NroInscricao = D030.NroInscricao
-       AND NIP007.SeqCliente = D030.SeqCliente
-    WHERE CAST(CA01.DtaCaso AS date) >= DATE '2023-01-01'  -- hardcoded — recorte temporal
+          END                                                AS DataBasePrazo
+
+        , CASE
+                WHEN NIP007.NroInscricao IS NOT NULL
+                THEN 1
+                ELSE 0
+                END AS StaNIP,
+                ss17a.AbrLotacao Ultima_Lotacao
+    FROM bronze.geap_ca01_caso CA01
+    -- Filtro de partição empurrado o mais cedo possível
+
+    INNER JOIN bronze.geap_ca03_caso_item CA03                  ON CA01.NroCaso = CA03.NroCaso
+    INNER JOIN bronze.geap_ca93_situacao_caso CA93              ON CA01.NroSitCaso = CA93.NroSitCaso
+    LEFT JOIN bronze.geap_d020_inscricao D020                   ON CA01.NroInscricao = D020.NroInscricao
+    LEFT JOIN bronze.geap_d030_cliente D030                     ON CA01.NroInscricao = D030.NroInscricao  AND CA01.SeqCliente   = D030.SeqCliente
+    LEFT JOIN bronze.geap_d037_vinculo D037                     ON D037.NroVinculo = CASE WHEN D020.NroInsCoresponsavel IS NULL THEN D030.NroVinculo ELSE D020.NroVncCoresponsavel  END
+    LEFT JOIN bronze.geap_ss13_unidade_administrativa SS13      ON CA01.NroUA = SS13.NroUA
+    LEFT JOIN bronze.geap_ca91_tipo_caso CA91                   ON CA03.NroTpoCaso = CA91.NroTpoCaso
+    LEFT JOIN bronze.geap_ca97_motivo_atendimento CA97          ON CA91.NroTpoCaso        = CA97.NroTpoCaso       AND CA03.NroMtvAtendimento = CA97.NroMtvAtendimento
+    LEFT JOIN bronze.geap_ca96_motivo_atendimento_item CA96     ON CA97.NroMtvAtendimento     = CA96.NroMtvAtendimento    AND CA03.NroMtvAtendimentoItem = CA96.NroMtvAtendimentoItem
+    LEFT JOIN bronze.geap_ss17_lotacao ss17                     ON CA01.NroLotacaoDestino = ss17.NroLotacao
+    LEFT JOIN bronze.geap_gs11_tabela_generica GS11             ON NmeTabela = 'nrocanalatendimento'       AND CA03.NroCanalAtendimento = GS11.SeqTabela
+    LEFT JOIN (SELECT DISTINCT NroInscricao, SeqCliente FROM bronze.geap_nip007_ans_detalhamento_nip) NIP007  ON NIP007.NroInscricao = D030.NroInscricao  AND NIP007.SeqCliente   = D030.SeqCliente
+    LEFT JOIN (SELECT *, row_number () OVER (PARTITION BY nrocaso ORDER BY DtaAtualizacao DESC) ORDEM FROM bronze.geap_ca11_caso_historico) CA11 ON CA01.nrocaso = CA11.nrocaso AND  ORDEM = 1
+    LEFT JOIN bronze.geap_ss17_lotacao ss17a                     ON CA11.NroLotacaoDestino = ss17a.NroLotacao
+    -- ✅ Filtro de data aplicado direto na tabela principal
+   -- WHERE CAST(CA01.DtaCaso AS date) >= DATE '2023-01-01' AND Ca01.nrocaso = 27732299
 ),
 
+-- =========================
+-- 2) Flag: a data base já é dia útil?
+-- =========================
 AJUSTE_BASE AS (
-    -- IsBaseBusiness: a data-base já é dia útil (não é fim de semana nem feriado)?
     SELECT
-        Q.*,
+        q.*,
         CASE
-            WHEN day_of_week(CAST(Q.DataBasePrazo AS date)) IN (6, 7) THEN 0
-            WHEN CAST(Q.DataBasePrazo AS date) IN (SELECT DtaNaoUtil FROM FERIADOS) THEN 0
-            ELSE 1
-        END AS IsBaseBusiness
-    FROM QUERY Q
+            WHEN day_of_week(CAST(q.DataBasePrazo AS date)) NOT IN (6, 7)  AND F.DiaFeriado IS NULL
+            THEN 1
+            ELSE 0
+            END AS IsBaseBusiness
+    FROM QUERY q
+    LEFT JOIN FERIADOS F ON F.DiaFeriado = CAST(q.DataBasePrazo AS date)
 ),
 
+-- =========================
+-- 3) Próximo dia útil (mantém UNNEST, mas com janela menor e filtro antecipado)
+-- =========================
 NEXT_BUSINESS AS (
-    -- Próximo dia útil a partir de bases não úteis (janela de 14 dias);
-    -- só para prazos em dias úteis (NroTpoPrazo IS NULL OR NroTpoPrazo <> 1)
     SELECT
-        NroCaso,
-        NroItem,
+        a.NroCaso,
+        a.NroItem,
         MIN(d) AS NextBusinessDate
-    FROM AJUSTE_BASE Q
-    CROSS JOIN UNNEST(sequence(CAST(Q.DataBasePrazo AS date) + INTERVAL '1' day,
-                               CAST(Q.DataBasePrazo AS date) + INTERVAL '14' day,
-                               INTERVAL '1' day)) AS t(d)
-    WHERE Q.IsBaseBusiness = 0
-      AND (Q.NroTpoPrazo IS NULL OR Q.NroTpoPrazo <> 1)
-      AND day_of_week(d) NOT IN (6, 7)
-      AND d NOT IN (SELECT DtaNaoUtil FROM FERIADOS)
-    GROUP BY NroCaso, NroItem
+    FROM AJUSTE_BASE a
+    CROSS JOIN UNNEST(
+        sequence(
+            CAST(a.DataBasePrazo AS date) + INTERVAL '1' day,
+            CAST(a.DataBasePrazo AS date) + INTERVAL '14' day,  -- ✅ 14 dias cobrem qualquer feriado + fim de semana
+            INTERVAL '1' day
+        )
+    ) AS t(d)
+    LEFT JOIN FERIADOS H             ON H.DiaFeriado = d                           -- ✅ reutiliza CTE materializada
+
+    WHERE
+
+        a.DataBasePrazo IS NOT NULL
+        AND (a.NroTpoPrazo IS NULL OR a.NroTpoPrazo <> 1)
+        AND a.IsBaseBusiness = 0
+        AND day_of_week(d) NOT IN (6, 7)
+        AND H.DiaFeriado IS NULL
+
+    GROUP BY a.NroCaso, a.NroItem
 ),
 
+-- =========================
+-- 4) DataOcorrenciaUtil
+-- =========================
 AJUSTE_INICIO AS (
-    -- DataOcorrenciaUtil: data-base ajustada para dia útil quando o prazo é em dias úteis
     SELECT
-        AB.*,
+        a.*,
         CASE
-            WHEN AB.NroTpoPrazo = 1 THEN CAST(AB.DataBasePrazo AS date)            -- prazo corrido
-            WHEN AB.IsBaseBusiness = 1 THEN CAST(AB.DataBasePrazo AS date)         -- base já útil
-            ELSE NB.NextBusinessDate
+            WHEN a.DataBasePrazo IS NULL       THEN NULL
+            WHEN a.NroTpoPrazo = 1             THEN CAST(a.DataBasePrazo AS date)
+            WHEN a.IsBaseBusiness = 1          THEN CAST(a.DataBasePrazo AS date)
+            ELSE nb.NextBusinessDate
         END AS DataOcorrenciaUtil
-    FROM AJUSTE_BASE AB
-    LEFT JOIN NEXT_BUSINESS NB
-        ON NB.NroCaso = AB.NroCaso
-       AND NB.NroItem = AB.NroItem
+    FROM AJUSTE_BASE a
+    LEFT JOIN NEXT_BUSINESS nb
+        ON nb.NroCaso = a.NroCaso AND nb.NroItem = a.NroItem
 ),
 
+-- =========================
+-- 5) DiasUteisOffset
+-- =========================
 REGRAS AS (
-    -- DiasUteisOffset: prazo ajustado por tipo de caso / deslocamento de base
     SELECT
-        AI.*,
+        a.*,
         CASE
-            WHEN AI.NroTpoCaso IN (148, 159, 20, 11, 155, 157, 10)
-                 AND (AI.IsBaseBusiness = 0 OR AI.NroTpoCaso = 157)
-                 THEN AI.NroPrazoSecundario - 1
-            WHEN AI.NroTpoCaso IN (16, 17, 27, 161)
-                 AND (AI.NroTpoPrazo IS NULL OR AI.NroTpoPrazo <> 1)
-                 THEN CASE WHEN AI.NroPrazo - 1 > 0 THEN AI.NroPrazo - 1 ELSE 0 END  -- ? sinal exato do CASE não documentado
-            ELSE AI.NroPrazo
+            WHEN a.DataOcorrenciaUtil IS NULL THEN NULL
+            WHEN a.NroTpoCaso97 IN (148,159,20,11,155,157,10) THEN
+                COALESCE(a.NroPrazoSecundario, 0)
+                - CASE WHEN (a.DataOcorrenciaUtil > CAST(a.DataBasePrazo AS date)
+                              OR a.NroTpoCaso97 = 157)
+                       THEN 1 ELSE 0 END
+            WHEN a.NroTpoCaso97 IN (16,17,27,161)
+                 AND (a.StaPrazoEmHoras IS NULL OR a.StaPrazoEmHoras = 0) THEN
+                CASE WHEN a.NroPrazo > 0 THEN a.NroPrazo - 1 ELSE 0 END
+            ELSE
+                a.NroPrazo
         END AS DiasUteisOffset
-    FROM AJUSTE_INICIO AI
+    FROM AJUSTE_INICIO a
 ),
 
+-- =========================
+-- 6) ✅ Calendário de dias úteis com janela controlada
+--    Reduzida de 5 anos para prazo máximo real + folga
+-- =========================
 CAL_UTIL_CAND AS (
-    -- Gera dias úteis a partir de DataOcorrenciaUtil (janela offset*2 + 30 dias)
     SELECT
-        R.NroCaso,
-        R.NroItem,
-        d AS DiaUtil,
-        row_number() OVER (PARTITION BY R.NroCaso, R.NroItem ORDER BY d) AS rn
-    FROM REGRAS R
-    CROSS JOIN UNNEST(sequence(R.DataOcorrenciaUtil,
-                               R.DataOcorrenciaUtil + INTERVAL '1' day * (R.DiasUteisOffset * 2 + 30),
-                               INTERVAL '1' day)) AS t(d)
-    WHERE day_of_week(d) NOT IN (6, 7)
-      AND d NOT IN (SELECT DtaNaoUtil FROM FERIADOS)
+        r.NroCaso,
+        r.NroItem,
+        r.DiasUteisOffset,
+        d,
+        row_number() OVER (
+            PARTITION BY r.NroCaso, r.NroItem
+            ORDER BY d
+        ) AS rn
+    FROM REGRAS r
+    CROSS JOIN UNNEST(
+        sequence(
+            r.DataOcorrenciaUtil,
+            -- ✅ Janela proporcional: dias úteis * 1.5 para absorver fds e feriados
+            r.DataOcorrenciaUtil + CAST(COALESCE(r.DiasUteisOffset, 0) * 2 + 30 AS BIGINT) * INTERVAL '1' day,
+            INTERVAL '1' day
+        )
+    ) AS t(d)
+    LEFT JOIN FERIADOS H                                         -- ✅ reutiliza CTE materializada
+        ON H.DiaFeriado = d
+    WHERE
+        r.DataOcorrenciaUtil IS NOT NULL
+        AND (r.NroTpoPrazo IS NULL OR r.NroTpoPrazo <> 1)
+        AND day_of_week(d) NOT IN (6, 7)
+        AND H.DiaFeriado IS NULL
 ),
 
 DATA_LIMITE_UTEIS AS (
-    -- Dia útil de ordem offset + 1 (o dia que cai exatamente no prazo)
-    SELECT
-        C.NroCaso,
-        C.NroItem,
-        C.DiaUtil AS DataLimiteUteis
-    FROM CAL_UTIL_CAND C
-    JOIN REGRAS R
-        ON R.NroCaso = C.NroCaso
-       AND R.NroItem = C.NroItem
-    WHERE C.rn = R.DiasUteisOffset + 1  -- ? lógica do offset conforme descrito no .md
+    SELECT NroCaso, NroItem, d AS DataLimiteUteis
+    FROM CAL_UTIL_CAND
+    WHERE rn = COALESCE(DiasUteisOffset, 0) + 1
 ),
 
+-- =========================
+-- 7) DataLimite + EndDate
+-- =========================
 LIMITE AS (
     SELECT
-        R.NroCaso,
-        R.NroItem,
+        r.*,
         CASE
-            WHEN R.NroTpoPrazo = 1 THEN date_add('day', R.DiasUteisOffset, R.DataOcorrenciaUtil)
-            ELSE DLU.DataLimiteUteis
+            WHEN r.DataOcorrenciaUtil IS NULL OR r.DiasUteisOffset IS NULL THEN NULL
+            WHEN r.NroTpoPrazo = 1
+                THEN date_add('day', r.DiasUteisOffset, r.DataOcorrenciaUtil)
+            ELSE u.DataLimiteUteis
         END AS DataLimiteDate,
-        COALESCE(CAST(R.DtaFechamento AS date), current_date) AS EndDate
-    FROM REGRAS R
-    LEFT JOIN DATA_LIMITE_UTEIS DLU
-        ON DLU.NroCaso = R.NroCaso
-       AND DLU.NroItem = R.NroItem
+        COALESCE(CAST(r.DtaFechamento AS date), current_date) AS EndDate
+    FROM REGRAS r
+    LEFT JOIN DATA_LIMITE_UTEIS u
+        ON u.NroCaso = r.NroCaso AND u.NroItem = r.NroItem
 ),
 
+-- =========================
+-- 8) ✅ Feriados no intervalo — substituído por COUNT com join direto (sem range aberto)
+-- =========================
 FERIADOS_CONT AS (
-    -- Conta feriados entre DataLimiteDate e EndDate (positivos/negativos)
-    -- (lambda com subquery não é suportado no Trino — reescrito com subquery escalar)
     SELECT
-        L.NroCaso,
-        L.NroItem,
-        COALESCE((SELECT COUNT(*)
-                  FROM FERIADOS F
-                  WHERE F.DtaNaoUtil BETWEEN L.DataLimiteDate AND L.EndDate), 0) AS FeriadosPositivos,
-        COALESCE((SELECT COUNT(*)
-                  FROM FERIADOS F
-                  WHERE F.DtaNaoUtil BETWEEN L.EndDate AND L.DataLimiteDate), 0) AS FeriadosNegativos
-    FROM LIMITE L
+        l.NroCaso,
+        l.NroItem,
+        COUNT(CASE WHEN l.EndDate > l.DataLimiteDate AND F.DiaFeriado IS NOT NULL THEN 1 END) AS FeriadosPos,
+        COUNT(CASE WHEN l.EndDate < l.DataLimiteDate AND F.DiaFeriado IS NOT NULL THEN 1 END) AS FeriadosNeg
+    FROM LIMITE l
+    LEFT JOIN FERIADOS F
+        ON l.DataLimiteDate IS NOT NULL
+       AND (l.NroTpoPrazo IS NOT NULL AND l.NroTpoPrazo <> 1)
+       AND F.DiaFeriado BETWEEN least(l.DataLimiteDate, l.EndDate)
+                             AND greatest(l.DataLimiteDate, l.EndDate)
+    GROUP BY l.NroCaso, l.NroItem
 ),
 
+-- =========================
+-- 9) Métricas
+-- =========================
 MEDIDAS AS (
     SELECT
-        R.*,
-        L.DataLimiteDate,
-        L.EndDate,
-        FC.FeriadosPositivos,
-        FC.FeriadosNegativos,
-        date_diff('day', R.DtaCaso, L.DataLimiteDate) AS DiasLimite,
-        date_diff('day', R.DtaCaso, L.EndDate) AS SlaOS,
-        CASE
-            WHEN L.DataLimiteDate IS NULL THEN 999
-            ELSE date_diff('day', L.DataLimiteDate, L.EndDate)
-        END AS AtrasoBase
-    FROM REGRAS R
-    LEFT JOIN LIMITE L
-        ON L.NroCaso = R.NroCaso
-       AND L.NroItem = R.NroItem
-    LEFT JOIN FERIADOS_CONT FC
-        ON FC.NroCaso = R.NroCaso
-       AND FC.NroItem = R.NroItem
+        l.*,
+        CASE WHEN l.DataLimiteDate IS NULL THEN NULL
+             ELSE date_diff('day', CAST(l.DtaCaso AS date), l.DataLimiteDate)
+        END                                                      AS DiasLimite,
+        date_diff('day', CAST(l.DtaCaso AS date), l.EndDate)    AS SlaOS,
+        CASE WHEN l.DataLimiteDate IS NULL THEN 999
+             ELSE date_diff('day', l.DataLimiteDate, l.EndDate)
+        END                                                      AS AtrasoBase,
+        COALESCE(f.FeriadosPos, 0)                               AS FeriadosPos,
+        COALESCE(f.FeriadosNeg, 0)                               AS FeriadosNeg
+    FROM LIMITE l
+    LEFT JOIN FERIADOS_CONT f
+        ON f.NroCaso = l.NroCaso AND f.NroItem = l.NroItem
 ),
 
 FINAL AS (
     SELECT
-        M.*,
+        m.*,
         CASE
-            WHEN M.AtrasoBase = 999 THEN 999
-            WHEN M.DataLimiteDate <= M.EndDate THEN M.AtrasoBase - M.FeriadosPositivos
-            ELSE M.AtrasoBase + M.FeriadosNegativos
+            WHEN m.AtrasoBase = 999 THEN 999
+            WHEN m.NroTpoPrazo IS NOT NULL AND m.NroTpoPrazo <> 1 AND m.AtrasoBase > 0
+                THEN m.AtrasoBase - m.FeriadosPos
+            WHEN m.NroTpoPrazo IS NOT NULL AND m.NroTpoPrazo <> 1 AND m.AtrasoBase < 0
+                THEN m.AtrasoBase + m.FeriadosNeg
+            ELSE m.AtrasoBase
         END AS Atraso,
         CASE
-            WHEN M.NroTpoCaso = 157 AND M.DtaPrazoReanalise IS NULL AND M.StaItem = 0
-                THEN 'Análise pendente'
-            ELSE date_format(CAST(M.DataLimiteDate AS timestamp), '%d/%m/%Y')
+            WHEN m.NroTpoCaso97 = 157
+             AND m.DtaPrazoReanalise IS NULL
+             AND m.StaItem = 0       THEN 'Análise pendente'
+            ELSE date_format(m.DataLimiteDate, '%d/%m/%Y')
         END AS DataLimiteFmt
-    FROM MEDIDAS M
+    FROM MEDIDAS m
 )
 
--- TODO: colunas derivadas finais (StatusOSGeral, StatusOS2, Parecer, Procedimento,
--- DataLimite, Matricula) dependem de expressões não documentadas no .md
 SELECT
-    NroCaso,
-    NroItem,
-    DtaCaso,
-    DtaPrazoReanalise,
-    DtaAtualizacao,
-    DtaFechamento,
-    StaFechado,
-    Situacao,
-    Tramitacao,
-    NroInscricao,
-    SeqCliente,
-    Vinculo,
-    DataLimiteFmt AS DataLimite,
-    DiasLimite,
-    SlaOS,
-    Atraso,
-    NroContratado,
-    UF,
-    StaNIP
+      NroCaso
+    , NroItem
+    , DtaCaso
+    , DtaPrazoReanalise
+    , DtaAtualizacao
+    , DtaFechamento
+    , StaFechado
+    , NmeTpoCaso
+    , NmeMtvAtendimento
+    , NmeMtvAtendimentoItem
+    , Situacao
+    , Tramitacao
+    , Ultima_Lotacao
+    , UF
+    , NroInscricao
+    , SeqCliente
+    , concat(CAST(NroInscricao AS varchar), '-', CAST(SeqCliente AS varchar)) AS Matricula
+    , Vinculo
+    , DataLimiteFmt                                              AS DataLimite
+    , DiasLimite
+    , CASE
+        WHEN Atraso = 999 THEN ''
+        WHEN Atraso > 0 THEN
+            CASE WHEN StaItem = 1 AND DtaFechamento IS NOT NULL
+                 THEN 'Fechado com ' || CAST(Atraso AS varchar) || ' dia(s) em atraso.'
+                 ELSE CAST(Atraso AS varchar) || '  dia(s) em atraso'
+            END
+        WHEN Atraso < 0 THEN
+            CASE WHEN StaItem = 1 AND DtaFechamento IS NOT NULL
+                 THEN 'Fechado com ' || CAST(abs(Atraso) AS varchar) || '  dia(s) a vencer.'
+                 ELSE CAST(abs(Atraso) AS varchar) || '  dia(s) a vencer'
+            END
+        ELSE
+            CASE WHEN StaItem = 1 AND DtaFechamento IS NOT NULL
+                 THEN 'Fechado no Prazo'
+                 ELSE 'Vence hoje!'
+            END
+      END                                                        AS StatusOSGeral
+    , CASE
+        WHEN StaFechado = 1      THEN '0-Fechado'
+        WHEN SlaOS <  DiasLimite THEN '1-Dentro do prazo'
+        WHEN SlaOS =  DiasLimite THEN '2-Vence hoje'
+        WHEN SlaOS >  DiasLimite THEN '3-Fora do prazo'
+      END                                                        AS StatusOS2
+    , SlaOS
+    , NroContratado
+    , CASE NroParecer
+        WHEN 0 THEN 'Procede'
+        WHEN 1 THEN 'Procede Parcialmente'
+        WHEN 2 THEN 'Não Procede'
+      END AS Parecer
+    , CASE NroTpoProcedimento
+        WHEN 0 THEN 'OPME'
+        WHEN 1 THEN 'ODONTOLOGIA'
+        WHEN 2 THEN 'PROCEDIMENTOS'
+        WHEN 3 THEN 'PGC'
+        WHEN 4 THEN 'HOME CARE'
+        WHEN 5 THEN 'TRANSLADO/UTI VIDA'
+        WHEN 6 THEN 'FISIOTERAPIA DOMICILIAR'
+        WHEN 7 THEN 'LAUDO 34'
+      END AS Procedimento
+    , CASE WHEN StaNIP = 1 THEN 'Sim' ELSE 'Não' END AS StaNIP
+
 FROM FINAL
--- Sem filtro de NroContratado/NroUA na query — aplicar WHERE externo conforme a demanda
--- ORDER BY NroCaso
+
+--WHERE nrocaso = 27732299
+
+--COUNT(*)
